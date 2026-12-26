@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.os.StatFs;
 import android.provider.Settings;
 import android.text.format.Formatter;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageView;
@@ -33,6 +34,7 @@ import java.util.Set;
  * away. Apps stopped this way start a little slower next time; Android would otherwise reclaim them when it needs to.
  */
 public final class BoostActivity extends Activity {
+    private static final String TAG = "TvHome.Boost";
     /**
      * Never stopped: Google's services and the store (sign-in, casting, updates), TV Settings, and the Weather add-on,
      * which Home's weather widget starts again each time Home is shown (stopping it only made every Clean up find
@@ -177,11 +179,26 @@ public final class BoostActivity extends Activity {
             packages.removeAll(playing());
             String keyboard = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
             if (keyboard != null && keyboard.contains("/")) packages.remove(keyboard.substring(0, keyboard.indexOf('/')));
+            int candidates = packages.size();
             Set<String> used = usedSinceBoot();
-            if (used != null) packages.retainAll(used);
+            if (used != null && !used.isEmpty()) {
+                Set<String> opened = new HashSet<>(packages);
+                opened.retainAll(used);
+                // Usage access that saw nothing (a firmware that records no events, or a boot nothing was opened
+                // in yet) says nothing about what is open: keep the apps a person can run rather than report an
+                // empty TV. Only a real overlap narrows the list.
+                if (opened.isEmpty()) {
+                    Log.w(TAG, "usage access lists " + used.size() + " apps, none launchable: cleaning " + candidates);
+                } else {
+                    packages = opened;
+                }
+            }
             // Force stop only: an app Android already has stopped has nothing to close (a second run right after the
             // first finds nothing, and says so). With caches, they stay for their cache.
             if (!withCache) packages.removeIf(this::alreadyStopped);
+            Log.w(TAG, "clean up: " + candidates + " launchable, " + (used == null ? "no usage access"
+                    : used.size() + " opened since boot") + ", " + packages.size() + " to clean"
+                    + (withCache ? ", caches too" : ""));
             java.util.List<String> list = new java.util.ArrayList<>(packages);
             java.util.Collections.sort(list);
             main.post(() -> {

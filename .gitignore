@@ -27,3 +27,4 @@ launcher/replay_pid*.log
 /.agents
 skills-lock.json
 /git-logs
+platform-tools/

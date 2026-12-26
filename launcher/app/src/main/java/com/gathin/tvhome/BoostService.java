@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import android.annotation.SuppressLint;
 
 /**
  * Boost's Clean up on firmware that refuses killBackgroundProcesses for other apps ("Invalid packageName": this
@@ -44,6 +45,8 @@ import java.util.Set;
 public final class BoostService extends AccessibilityService {
     static final String SETTINGS_PKG = "com.android.tv.settings";
     private static final long STEP_MS = 150, PAGE_TIMEOUT_MS = 5000, DIALOG_TIMEOUT_MS = 3000;
+    /** A Clear cache row that is briefly disabled while the app page refreshes is not an empty cache yet. */
+    private static final long CACHE_SETTLE_MS = 600;
     private static final int FIND_STOP = 0, CONFIRM_STOP = 1, AFTER_STOP = 2, FIND_CACHE = 3, CONFIRM_CACHE = 4,
             DONE_APP = 5;
 
@@ -51,13 +54,16 @@ public final class BoostService extends AccessibilityService {
     /** Packages asked for before Android bound the service: cleaned once it is. */
     private static List<String> waiting;
     private static boolean waitingCaches;
+    /** The accessibility services list before a clean, so any service disabled by force-stopping an app
+         (such as the key-mapper's) is restored when the clean finishes. */
+    private static String savedAccessibilities;
     /** This clean also presses Clear cache (Boost's Also clear app caches box). */
     private boolean clearCaches;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private List<String> queue;
     private int index, phase, stopped, cleared;
-    private long deadline, memBefore;
+    private long deadline, phaseAt, cacheDisabledAt, memBefore;
     private String forceStop, clearCache;
     private final Set<String> okLabels = new LinkedHashSet<>();
     private View cover;
@@ -73,6 +79,8 @@ public final class BoostService extends AccessibilityService {
         waiting = new ArrayList<>(packages);
         waitingCaches = caches;
         try {
+            ContentResolver cr = c.getContentResolver();
+            savedAccessibilities = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
             enable(c);
             return true;
         } catch (SecurityException e) {   // WRITE_SECURE_SETTINGS not granted
@@ -82,6 +90,7 @@ public final class BoostService extends AccessibilityService {
     }
 
     /** Adds this service to the enabled accessibility services, keeping the others (HomeKeyService). */
+    @SuppressLint("ProtectedPermissions")
     private static void enable(Context c) {
         ContentResolver cr = c.getContentResolver();
         ComponentName me = new ComponentName(c, BoostService.class);
@@ -185,6 +194,7 @@ public final class BoostService extends AccessibilityService {
         }
         phase = FIND_STOP;
         deadline = SystemClock.uptimeMillis() + PAGE_TIMEOUT_MS;
+        cacheDisabledAt = 0;
         main.postDelayed(this::tick, 450);
     }
 
@@ -238,7 +248,14 @@ public final class BoostService extends AccessibilityService {
                 AccessibilityNodeInfo cache = exact(root, clearCache);
                 if (cache != null && cache.isEnabled() && click(cache)) {
                     go(CONFIRM_CACHE, DIALOG_TIMEOUT_MS);
-                } else if (now > deadline || (cache != null && !cache.isEnabled())) {
+                } else if (cache != null && !cache.isEnabled()) {
+                    // Disabled can mean an empty cache, or a page that is still refreshing after Force stop.
+                    if (cacheDisabledAt == 0) cacheDisabledAt = now;
+                    if (now - cacheDisabledAt >= CACHE_SETTLE_MS) {
+                        next();
+                        return;
+                    }
+                } else if (now > deadline) {
                     next();
                     return;
                 }
@@ -247,6 +264,17 @@ public final class BoostService extends AccessibilityService {
             case CONFIRM_CACHE: {
                 AccessibilityNodeInfo ok = anyExact(root, okLabels);
                 if (ok != null && click(ok)) {
+                    cleared++;
+                    go(DONE_APP, 500);
+                    break;
+                }
+                // Some firmware clears the cache at once, with no OK dialog: the app page stays up and
+                // Clear cache turns off. Count that as cleared once it is past the settle time.
+                AccessibilityNodeInfo cache = exact(root, clearCache);
+                boolean clearedAtOnce = exact(root, forceStop) != null
+                        && (cache == null || !cache.isEnabled())
+                        && now - phaseAt >= CACHE_SETTLE_MS;
+                if (clearedAtOnce) {
                     cleared++;
                     go(DONE_APP, 500);
                 } else if (now > deadline) {
@@ -266,7 +294,9 @@ public final class BoostService extends AccessibilityService {
 
     private void go(int nextPhase, long timeout) {
         phase = nextPhase;
-        deadline = SystemClock.uptimeMillis() + timeout;
+        phaseAt = SystemClock.uptimeMillis();
+        deadline = phaseAt + timeout;
+        if (nextPhase == FIND_CACHE) cacheDisabledAt = 0;
     }
 
     private void next() {
@@ -277,6 +307,21 @@ public final class BoostService extends AccessibilityService {
     private void finishClean() {
         queue = null;
         closeSettingsPage(0);
+    }
+
+    /** After the clean's cover is hidden and Home has landed, restore any accessibility service
+         that Android disabled while force-stopping apps (e.g. the key-mapper's), so the key helper
+         stays on when Boost is on. Restoring here, after TV Settings is closed, avoids a brief flash
+         of the service's app-info page that some firmware shows when a service is re-enabled over ADB. */
+    private void restoreAccessibilities() {
+        if (savedAccessibilities != null) {
+            try {
+                Settings.Secure.putString(getContentResolver(),
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, savedAccessibilities);
+            } catch (SecurityException ignored) {
+            }
+        }
+        savedAccessibilities = null;
     }
 
     /**
@@ -292,6 +337,7 @@ public final class BoostService extends AccessibilityService {
         }
         performGlobalAction(GLOBAL_ACTION_HOME);
         main.postDelayed(() -> {
+            restoreAccessibilities();
             long freed = Math.max(0, availMem() - memBefore);
             if (coverTitle != null) coverTitle.setText(R.string.boost_done_title);
             if (coverStatus != null) {

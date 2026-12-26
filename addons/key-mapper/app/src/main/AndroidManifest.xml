@@ -53,5 +53,21 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service" />
         </service>
+
+        <!-- Re-enable the key-mapper accessibility service after a reboot (e.g. after Boost force-stops apps). -->        <receiver android:name=".BootReceiver" android:enabled="true" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Listens for the launcher's Boost toggles so the key helper follows them.
+             The launcher's BoostService toggles Accessibility on/off over a companion setting;
+             this receiver mirrors that, so the key helper is enabled when Boost is on and
+             disabled when Boost is off. -->
+        <receiver android:name=".BoostSyncReceiver" android:enabled="true" android:exported="false">
+            <intent-filter>
+                <action android:name="com.gathin.tvhome.ACTION_BOOST_ACCESSIBILITY_TOGGLED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

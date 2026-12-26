@@ -55,6 +55,13 @@ builds with your own key if you hand them out.
 - **Android turns an accessibility service off itself.** A force stop of this app, an update, or the TV's
   memory cleaner can take it off the enabled list, and then every mapped button does nothing. The first
   row shows **Key helper: off**; press OK and switch the service back on. `install.sh` turns it back on.
+- **After a reboot the service is auto-reenabled.** A `BootReceiver` in this app re-adds the accessibility
+  service to the enabled list when the TV boots, so it survives force-stops such as the launcher's
+  BoostService. No need to re-run `install.sh` after a restart.
+- **When the launcher's Boost option toggles Accessibility, this add-on follows.** A `BoostSyncReceiver`
+  in this app listens for the launcher's boost accessibility toggle intent, and enables or disables
+  the key helper the same way, so the helper is on when Boost is on and off when Boost is off. The first
+  row shows **Key helper: on/off** after the toggle; the mapping still works.
 - **A button another app handles first never arrives.** Netflix, YouTube and similar buttons on some
   sets are taken by a vendor service or the firmware; remapping those needs the launcher's `app_keys`
   or a theme, not this app.
